@@ -1,6 +1,8 @@
 # Design: `ptp` plugin for FreeBSD
 
-Status: draft for review (Phase 1). Target: FreeBSD 15.1-RELEASE, amd64.
+Status: reviewed; implemented in Phase 2. Target: FreeBSD 15.1-RELEASE, amd64,
+with the kernel fix of section 6 (in6: allow the same address on several
+interfaces). Kernels without it are not supported.
 Base: `dfr/plugins` branch `freebsd`, tag `freebsd-v0.6` (4ff1b62), packaged
 as `net/containernetworking-plugins` 0.6_21.
 
@@ -103,41 +105,56 @@ Verified on 15.1 with two vnet jails (section 13):
 
 ## 6. IPv6 addressing
 
-Linux `ptp`'s model cannot carry over: on 15.1, the same global IPv6 address
-on a second interface fails with `SIOCAIFADDR: File exists` (verified). The
-model below was verified with two vnet jails (container to container, host to
-container, container to host):
+IPv6 follows the IPv4 model of section 5, as Linux `ptp` does:
 
 - **Host side:**
-  - `ifconfig ptpXXXX inet6 -ifdisabled no_dad -accept_rtadv up`.
-  - A fixed link-local next hop, `fe80::1%ptpXXXX/64`. Link-local addresses
-    are scoped to their interface, so every epair can carry `fe80::1`.
-  - `route add -6 -host <ctr-ip6> -iface ptpXXXX`.
+  - `ifconfig ptpXXXX inet6 -ifdisabled no_dad -accept_rtadv`.
+  - The IPAM gateway as a /128 on every host-side epair of the network.
+  - `route -6 add -host <ctr-ip6> -iface ptpXXXX`.
 - **Container side:**
-  - `ifconfig -j <jail> eth0 inet6 -ifdisabled no_dad -accept_rtadv up`.
-  - IPAM address as /128.
-  - `route -6 add -net <subnet6> fe80::1%eth0`.
-  - The IPAM routes via `fe80::1%eth0`.
-- **DAD:** without `no_dad`, the container's address stays `tentative` for
-  about a second after ADD, and the first packets fail with `Can't assign
-  requested address` (verified). `no_dad` is safe on both ends:
-  - the link has exactly two endpoints;
-  - IPAM guarantees the global addresses are unique;
-  - `fe80::1` cannot equal the container's EUI-64 link-local, which has the
-    universal/local bit set.
-- **The IPAM IPv6 gateway address** (for example `fd00:89::1`) is reported in
-  the result, as IPAM returned it, but is not configured on the host, so the
-  container cannot reach it as an address. See open question 1.
-- **Forwarding:** `net.inet6.ip6.forwarding=1`. On a host that configures
-  itself with SLAAC, forwarding makes the kernel ignore router advertisements
-  unless `net.inet6.ip6.rfc6204w3=1`. This applies equally to `bridge` and
-  Linux `ptp`; README item.
+  - `ifconfig -j <jail> eth0 inet6 -ifdisabled no_dad -accept_rtadv`.
+  - The IPAM address as a /128.
+  - `route -6 add -host <gw6> -iface eth0`.
+  - `route -6 add -net <subnet6> <gw6>`.
+  - The IPAM routes via `<gw6>`.
+
+**Kernel requirement.** On a stock 15.1 kernel, the same global IPv6 address
+on a second interface fails with `File exists`. In `in6_notify_ifa()`, the
+`EEXIST` from adding a second loopback route for the address is returned to
+the caller, which removes the address. IPv4 shares one loopback route between
+such addresses (`in_localip_more()`).
+
+The fix ("in6: Allow the same address on several interfaces") does the same
+for IPv6:
+
+- the route is added for the first address only;
+- it is handed over with `ifa_switch_loopback_route()` when its owner goes
+  away.
+
+It is on `Defenso-QTH/freebsd-src`:
+
+- `main`: branch `in6-shared-loopback-route`;
+- 15.1: backported to `15.1-build`.
+
+There is no fallback for kernels without it. ADD fails there, with an error
+naming the missing kernel support.
+
+**DAD.** Without `no_dad`, the container's address stays `tentative` for
+about a second after ADD, and the first packets fail with `Can't assign
+requested address` (measured). The host side has the same delay for the
+gateway. `no_dad` is safe on both ends: the link has exactly two endpoints,
+and IPAM guarantees the addresses are unique.
+
+**Forwarding.** `net.inet6.ip6.forwarding=1`. On a host that configures
+itself with SLAAC, forwarding makes the kernel ignore router advertisements
+unless `net.inet6.ip6.rfc6204w3=1`. This applies equally to `bridge` and
+Linux `ptp`; README item.
 
 ## 7. Multiple addresses and attachments
 
 - **One invocation, one epair:** all IPAM addresses (v4, v6, or several of
-  each) go on the same epair. The host side carries the IPv4 gateway of each
-  v4 range and `fe80::1`.
+  each) go on the same epair. The host side carries the gateway of each range,
+  as a /32 or /128.
 - **Several networks for one container or pod:** each is a separate invocation
   with a different `CNI_IFNAME`. That gives a different host-side name and a
   separate epair.
@@ -183,8 +200,8 @@ interface or the IPAM lease is still there or not:
 **CHECK:** fail with a reason, otherwise succeed.
 
 - `prevResult` is required, and IPAM CHECK must pass.
-- The host side exists, its description matches, and it is up with the IPv4
-  gateway(s) /32 and/or `fe80::1`.
+- The host side exists, its description matches, and it is up with exactly the
+  gateways, as /32 or /128.
 - In the jail (`ifconfig -j`), `CNI_IFNAME` exists and carries exactly the
   `prevResult` addresses.
 - Host routes: `route -n get <ctr-ip>` resolves to the host side.
@@ -240,7 +257,7 @@ are fixed in a separate commit.
 |---|---|---|---|
 | Host-side name | random `veth…` | `ptp` + 12 hex, from container ID and ifname | deterministic DEL/CHECK; 15-character limit |
 | Container v4 prefix | IPAM prefix; the subnet route is replaced | /32 plus a host route to the gateway | FreeBSD has no `SCOPE_LINK` routes; a /32 plus `-iface` gives the same forwarding |
-| v6 next hop | IPAM gateway /128 on every host veth | `fe80::1` on every host epair | the same global v6 address is refused on a second interface |
+| v6 gateway | IPAM gateway /128 on every host veth | the same | needs the in6 kernel fix (section 6) |
 | v6 DAD | waits for DAD to settle | `no_dad` on both ends | avoids a second of failed sends; safe on a two-node link |
 | ipMasq | iptables/nftables chain per container | pf table `cni-nat` | the fork's existing mechanism |
 | DEL | enters the netns and deletes by name | destroys the host side by computed name | jails cannot be left again after `jail_attach`; the host side reaches the peer anyway |
@@ -252,9 +269,10 @@ are fixed in a separate commit.
   all pass. Destroying one epair keeps `10.99.0.1 -> lo0` and the other
   container's connectivity.
 - **Shared global IPv6 address:** refused on the second epair with
-  `SIOCAIFADDR: File exists`.
-- **IPv6 link-local next hop:** with `fe80::1` on each epair, all three paths
-  pass. Without `no_dad`, the first packet fails for about a second.
+  `SIOCAIFADDR: File exists` on a stock kernel. With the in6 fix, the same
+  `/128` works on three epairs; removing the route's owner, destroying an
+  interface and removing the last address all behave (20/20 checks).
+- **DAD:** without `no_dad`, the first packet fails for about a second.
 - **`jail -r`:** the container end returns to the host as `eth0`, still
   paired. Destroying the host end removes both ends and the host route.
 - **Podman 5.8.10:** uses the CNI backend. It passes `CNI_NETNS` = container
@@ -266,19 +284,13 @@ are fixed in a separate commit.
 - **Baseline `bridge`:** loads `if_bridge` and sets
   `net.link.bridge.pfil_member=1`, which ptp must not do.
 
-## 14. Open questions for review
+## 14. Review decisions
 
-1. **IPv6 gateway address:** the IPAM v6 gateway is not configured anywhere,
-   so the container cannot reach it as an address. Choose one:
-   - leave it as is and document it (proposed);
-   - put it on `lo0` while at least one ptp epair of the network exists, with
-     reference counting in DEL;
-   - set the result's IPv6 gateway to `fe80::1`.
-2. **`portmap` localhost SNAT for IPv6:** the rule uses `(<host-if>)`, and
-   for IPv6 the host side has only link-local addresses. Whether pf resolves
-   this to a usable source is to be measured in Phase 3; if not, the fix
-   belongs in ptp, not in `portmap`.
-3. **Forwarding:** enabled automatically, as `bridge` and Linux do (proposed),
-   or left to the administrator, with ADD failing when it is off.
-4. **Targets:** the plan now targets 15.1 only. The `-j` options CHECK relies
-   on exist since 13.3/14.0, so 14.x would probably work but is not tested.
+1. **IPv6 gateway address:** resolved by the kernel fix. The gateway is a
+   real address on every host-side epair; there is no fallback for kernels
+   without the fix.
+2. **`portmap` localhost SNAT for IPv6:** the host side now has a global IPv6
+   address, so `(<host-if>)` resolves to it. To be confirmed in Phase 3.
+3. **Forwarding:** enabled automatically.
+4. **`ipMasqBackend`:** any non-empty value is rejected.
+5. **Targets:** 15.1 only, with the kernel fix.
