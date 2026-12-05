@@ -312,3 +312,31 @@ var _ = Describe("helpers", func() {
 		Expect(sameNets(a, a[:1])).To(BeFalse())
 	})
 })
+
+var _ = Describe("loopbackMaskFixes", func() {
+	const lo0 = `lo0: flags=1008049<UP,LOOPBACK,RUNNING,MULTICAST,LOWER_UP> metric 0 mtu 16384
+	options=680003<RXCSUM,TXCSUM,LINKSTATE,RXCSUM_IPV6,TXCSUM_IPV6>
+	inet 127.0.0.1 netmask 0x0
+	inet 127.0.0.2 netmask 0xff000000
+	inet 10.0.0.1 netmask 0x0
+`
+	It("gives a /8 to loopback addresses without a mask only", func() {
+		info, err := parseIfconfig(lo0)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(netStrings(loopbackMaskFixes(info.Addrs))).To(Equal([]string{"127.0.0.1/8"}))
+	})
+	It("finds nothing to fix on a configured lo0", func() {
+		info, err := parseIfconfig("lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> metric 0 mtu 16384\n\tinet 127.0.0.1 netmask 0xff000000\n")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(loopbackMaskFixes(info.Addrs)).To(BeEmpty())
+	})
+	It("runs only for plans with IPv4 gateway routes", func() {
+		p := &plan{ContRoutes: []route{{Dst: mustCIDR("0.0.0.0/0"), GW: net.ParseIP("10.88.0.1")}}}
+		Expect(hasIPv4GatewayRoute(p)).To(BeTrue())
+		p = &plan{ContRoutes: []route{
+			{Dst: mustCIDR("10.88.0.1/32")},
+			{Dst: mustCIDR("::/0"), GW: net.ParseIP("fd00::1")},
+		}}
+		Expect(hasIPv4GatewayRoute(p)).To(BeFalse())
+	})
+})

@@ -119,6 +119,11 @@ func configureContainer(jail gojail.Jail, ifName string, p *plan) error {
 	if err := utils.RunCommandInJail(jail, "ifconfig", ifName, "up"); err != nil {
 		return fmt.Errorf("failed to set %q up: %v", ifName, err)
 	}
+	if hasIPv4GatewayRoute(p) {
+		if err := fixLoopbackMask(jail); err != nil {
+			return err
+		}
+	}
 	for _, r := range p.ContRoutes {
 		var err error
 		if r.GW == nil {
@@ -128,6 +133,27 @@ func configureContainer(jail gojail.Jail, ifName string, p *plan) error {
 		}
 		if err != nil {
 			return fmt.Errorf("failed to add route to %v: %v", r.Dst.String(), err)
+		}
+	}
+	return nil
+}
+
+// fixLoopbackMask gives a /8 to an IPv4 loopback address of lo0 that has no
+// mask in the jail. Podman configures lo0 with "ifconfig lo0 inet 127.0.0.1",
+// which makes a /0 on FreeBSD 15: a route via the gateway would then go out
+// lo0, the only interface whose network covers the gateway.
+func fixLoopbackMask(jail gojail.Jail) error {
+	out, err := utils.RunCommandInJailOutput(jail, "ifconfig", "lo0", "inet")
+	if err != nil {
+		return fmt.Errorf("failed to read the addresses of lo0: %v", err)
+	}
+	info, err := parseIfconfig(string(out))
+	if err != nil {
+		return err
+	}
+	for _, a := range loopbackMaskFixes(info.Addrs) {
+		if err := utils.RunCommandInJail(jail, "ifconfig", "lo0", "inet", a.String()); err != nil {
+			return fmt.Errorf("failed to set the mask of %v on lo0: %v", a.IP, err)
 		}
 	}
 	return nil

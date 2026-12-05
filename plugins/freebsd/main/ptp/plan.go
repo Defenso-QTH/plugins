@@ -328,3 +328,31 @@ func sameNets(a, b []net.IPNet) bool {
 	}
 	return true
 }
+
+// hasIPv4GatewayRoute reports whether a container route of the plan goes
+// through an IPv4 gateway.
+func hasIPv4GatewayRoute(p *plan) bool {
+	for _, r := range p.ContRoutes {
+		if r.GW != nil && r.GW.To4() != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// loopbackMaskFixes returns, for each IPv4 loopback address with an empty
+// mask, the same address with the loopback network's /8 mask.
+func loopbackMaskFixes(addrs []net.IPNet) []net.IPNet {
+	var fixes []net.IPNet
+	for _, a := range addrs {
+		ip := a.IP.To4()
+		if ip == nil || !ip.IsLoopback() {
+			continue
+		}
+		if ones, bits := a.Mask.Size(); bits != 32 || ones != 0 {
+			continue
+		}
+		fixes = append(fixes, net.IPNet{IP: ip, Mask: net.CIDRMask(8, 32)})
+	}
+	return fixes
+}
