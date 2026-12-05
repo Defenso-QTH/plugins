@@ -133,11 +133,28 @@ for IPv6:
 
 It is on `Defenso-QTH/freebsd-src`:
 
-- `main`: branch `in6-shared-loopback-route`;
+- `main`: branch `in6-shared-loopback-route` (6d39cce19bf);
 - 15.1: backported to `15.1-build`.
 
 There is no fallback for kernels without it. ADD fails there, with an error
 naming the missing kernel support.
+
+**Spec note.** RFC 4291 defines a unicast address as the identifier of one
+interface, so one address on several interfaces is by definition anycast.
+Linux `ptp` does the same thing on IPv6. Marking the gateway `anycast`
+(`IN6_IFF_ANYCAST`) was measured and rejected:
+
+- FreeBSD never uses an anycast address as a source. A ping to the gateway
+  is answered from the host's link-local address.
+- A UDP service listening on all addresses answers a query sent to the
+  gateway from another address, and the client drops the reply. A resolver on
+  the gateway would break.
+
+Considered and decided against: a link-local next hop (`fe80::1`, RFC 7404),
+with the gateway on `lo0` once.
+
+The gateway is therefore a plain address on every host-side epair, as on
+Linux.
 
 **DAD.** Without `no_dad`, the container's address stays `tentative` for
 about a second after ADD, and the first packets fail with `Can't assign
@@ -287,7 +304,8 @@ are fixed in a separate commit.
 ## 14. Review decisions
 
 1. **IPv6 gateway address:** resolved by the kernel fix. The gateway is a
-   real address on every host-side epair; there is no fallback for kernels
+   plain (not anycast) address on every host-side epair, as on Linux, chosen
+   over the alternatives of section 6. There is no fallback for kernels
    without the fix.
 2. **`portmap` localhost SNAT for IPv6:** the host side now has a global IPv6
    address, so `(<host-if>)` resolves to it. To be confirmed in Phase 3.
