@@ -23,18 +23,18 @@ import (
 // SetupIPMasq installs pf rules rules to net traffic coming from ip
 // of ipn
 func SetupIPMasq(ipn *net.IPNet) error {
-	err := exec.Command("pfctl", "-t", "cni-nat", "-T", "add", ipn.IP.String()).Run()
+	out, err := exec.Command("pfctl", "-t", "cni-nat", "-T", "add", ipn.IP.String()).CombinedOutput()
 	if err != nil {
-		err = fmt.Errorf("error adding %s to cni-nat table: %v", ipn.IP.String())
+		err = fmt.Errorf("error adding %s to cni-nat table: %v: %s", ipn.IP.String(), err, out)
 	}
 	return err
 }
 
 // TeardownIPMasq undoes the effects of SetupIPMasq
 func TeardownIPMasq(ipn *net.IPNet) error {
-	err := exec.Command("pfctl", "-t", "cni-nat", "-T", "delete", ipn.IP.String()).Run()
+	out, err := exec.Command("pfctl", "-t", "cni-nat", "-T", "delete", ipn.IP.String()).CombinedOutput()
 	if err != nil {
-		err = fmt.Errorf("error removing %s from cni-nat table: %v", ipn.IP.String())
+		err = fmt.Errorf("error removing %s from cni-nat table: %v: %s", ipn.IP.String(), err, out)
 	}
 	return err
 }
