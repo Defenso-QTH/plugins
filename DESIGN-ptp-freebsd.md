@@ -99,6 +99,16 @@ Verified on 15.1 with two vnet jails (section 13):
     route.
   - Then every IPAM route via `<gw>`; a route without a gateway uses the
     family's gateway, as the fork's `ipam.ConfigureIface` does.
+- **Loopback mask:** before the routes via the gateway, a `127.x` address
+  of the jail's `lo0` with an empty mask gets a /8 (`ifconfig lo0 inet
+  127.0.0.1/8`). Podman runs `ifconfig -j <jail> lo0 inet 127.0.0.1` before
+  the plugin. Over netlink, FreeBSD 15's ifconfig sends a prefix length of 0
+  for an address without a mask on loopback, so this gives a /0 (the old
+  ioctl path gave a classful /8). Because the container's address is a /32,
+  the kernel resolves the gateway of a route through the only interface whose
+  network covers it, lo0, and all traffic beyond the gateway is lost. route(8)
+  over netlink ignores `-ifp`, so the route cannot name eth0 instead. The
+  bridge plugin is not affected: its /24 on eth0 covers the gateway.
 - **Forwarding:** `net.inet.ip.forwarding=1`, through the fork's
   `ip.EnableForward`, as `bridge` does. This sysctl is global but is not a
   bridge sysctl.
@@ -307,8 +317,14 @@ are fixed in a separate commit.
    plain (not anycast) address on every host-side epair, as on Linux, chosen
    over the alternatives of section 6. There is no fallback for kernels
    without the fix.
-2. **`portmap` localhost SNAT for IPv6:** the host side now has a global IPv6
-   address, so `(<host-if>)` resolves to it. To be confirmed in Phase 3.
+2. **Published ports from the host itself:** they do not work, for IPv4 or
+   IPv6, on the host's address or on localhost, with ptp or with the stock
+   bridge network (measured in Phase 3). pf redirects the connection when it
+   enters lo0. The container's reply enters on the container's interface,
+   where the redirection state does not match it, so the host's socket sees
+   the container's address and resets. Published ports work from other
+   machines and from containers. The integration test reports these checks as
+   known pf limitations.
 3. **Forwarding:** enabled automatically.
 4. **`ipMasqBackend`:** any non-empty value is rejected.
 5. **Targets:** 15.1 only, with the kernel fix.
