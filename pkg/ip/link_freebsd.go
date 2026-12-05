@@ -46,7 +46,7 @@ func makeEpair(contName, hostName string, mtu int, mac string, contNS gojail.Jai
 	}
 	ifA, err := net.InterfaceByName(hostName)
 	if err != nil {
-		cleanEpair(ifA.Name)
+		cleanEpair(hostName)
 		return nil, nil, fmt.Errorf("failed to lookup interface %s: %v", hostName, err)
 	}
 	if err := exec.Command("ifconfig", ifA.Name, "description", fmt.Sprintf("associated with jail: %s as nic: %s", contNS.Name(), contName)).Run(); err != nil {
