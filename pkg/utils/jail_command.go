@@ -28,3 +28,20 @@ func RunCommandInJail(contNS gojail.Jail, name string, args ...string) error {
 	}
 	return nil
 }
+
+// RunCommandInJailOutput runs a command like RunCommandInJail and returns
+// its standard output.
+func RunCommandInJailOutput(contNS gojail.Jail, name string, args ...string) ([]byte, error) {
+	jailArgs := append([]string{"-j", contNS.Name()}, args...)
+	if out, err := exec.Command(name, jailArgs...).Output(); err == nil {
+		return out, nil
+	}
+
+	jailArgs = append([]string{contNS.Name(), name}, args...)
+	cmd := exec.Command("jexec", jailArgs...)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute command %v: %v", cmd, err)
+	}
+	return out, nil
+}
